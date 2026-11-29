@@ -262,7 +262,7 @@ off. Select the permissions once in the dashboard to use the new flow.
 
 | Dashboard category | MCP tools | Automatic undo |
 | --- | --- | --- |
-| Private lists | `trakt_create_private_list`, `trakt_append_private_list`, `trakt_set_list_note`, `trakt_reorder_list` | Conditional on a verified result and unchanged list |
+| Private lists | `trakt_create_private_list`, `trakt_append_private_list`, `trakt_remove_from_private_list`, `trakt_set_list_note`, `trakt_reorder_list` | Conditional on a verified result and unchanged list. Unavailable for explicit removals |
 | Watchlist | `trakt_add_to_watchlist` | Conditional on verified new entries that remain unchanged |
 | Ratings | `trakt_set_rating` for movies, shows or episodes | Unavailable |
 | Favorites | `trakt_add_favorites` for movies and shows | Unavailable |
@@ -289,7 +289,8 @@ again, show the proposed undo in chat, and ask for confirmation before calling
 the list created by the original operation, remove verified additions, or
 restore a verified previous note or order. A conflicting change stops automatic
 undo. Trakt can serve stale reads and offers no atomic compare-and-write for
-these operations. General deletions are outside the supported write actions.
+these operations. Explicit title removal uses movie and show Trakt IDs from the selected private
+list. Removed entries can be added again, with new list item IDs and timestamps.
 
 Creating and filling a list uses two requests. A partial result includes the
 created list ID when Trakt returned it. If the result is uncertain, check Trakt
@@ -391,7 +392,7 @@ extension does not weaken completeness checks or claim to fix that issue.
 
 Version 0.3.0 adds the following tools. There are now 44 tools by default, including
 local status/cache operations; two optional authorization tools bring the total
-to 46. Up to eleven tools for writes and write results are available through dashboard permissions. Existing
+to 46. Up to twelve tools for writes and write results are available through dashboard permissions. Existing
 movie tools keep their names and behavior, and no new API credentials or HA
 configuration options are needed.
 
@@ -508,7 +509,7 @@ statistics shown in the service monitor.
 
 After installing an update, reconnect the MCP client and start a new assistant thread.
 If an old tool list persists in Zed/Codex, fully quit and reopen Zed before starting
-the new thread. Confirm `server_version: 0.5.1` via `trakt_get_status` and check
+the new thread. Confirm `server_version: 0.5.2` via `trakt_get_status` and check
 that `trakt_get_show_progress` and `trakt_get_history` are available. Stored Trakt
 authorization stays valid; no new device authorization is normally required.
 

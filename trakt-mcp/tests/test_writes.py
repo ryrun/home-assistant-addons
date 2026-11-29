@@ -187,3 +187,44 @@ async def test_rating_permission_only_publishes_rating_and_readback(tmp_path):
             assert not result.is_error
             assert not result.structured_content['can_undo']
             assert requests == [{'movies': [{'ids': {'trakt': 7}, 'rating': 8}]}]
+
+
+@pytest.mark.asyncio
+async def test_remove_from_private_list_validates_membership_and_reports_counts(tmp_path):
+    deletion_requests = []
+    privacy = 'private'
+    deleted_count = 1
+
+    def upstream(request):
+        path = request.url.path
+        if path == '/users/me/lists/42':
+            return httpx.Response(200, json={'privacy': privacy, 'ids': {'trakt': 42}, 'item_count': 2})
+        if path == '/users/me/lists/42/items/movie,show,season,episode/rank/asc':
+            return paginated([{'id': 70 + value, 'type': 'show', 'show': show(value)} for value in (7, 8)])
+        assert request.method == 'POST' and path == '/users/me/lists/42/items/remove'
+        deletion_requests.append(json.loads(request.content))
+        return httpx.Response(200, json={'deleted': {'shows': deleted_count}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as backend:
+        Auth(backend, OPTIONS['trakt_client_id'], '', tmp_path/'oauth.json')._save(tokens())
+        (tmp_path/'write-permissions.json').write_text(json.dumps({key: key == 'list' for key in PERMISSIONS}))
+        async with mcp_client(create_app(OPTIONS, tmp_path, backend)) as client:
+            name = 'trakt_remove_from_private_list'
+            tool = next(t for t in (await client.list_tools()).tools if t.name == name)
+            assert tool.annotations.destructive_hint is True
+            assert 'wait for explicit user confirmation' in tool.description
+            missing = await client.call_tool(name, {'list_id': 42, 'show_ids': [7, 9]})
+            assert missing.is_error and not deletion_requests
+            privacy = 'public'
+            blocked = await client.call_tool(name, {'list_id': 42, 'show_ids': [7]})
+            assert blocked.is_error and not deletion_requests
+            privacy = 'private'
+            result = await client.call_tool(name, {'list_id': 42, 'show_ids': [7]})
+            assert not result.is_error
+            assert deletion_requests == [{'shows': [{'ids': {'trakt': 7}}]}]
+            assert result.structured_content['result']['deleted'] == {'shows': 1}
+            assert not result.structured_content['can_undo']
+            deleted_count = 0
+            uncertain = await client.call_tool(name, {'list_id': 42, 'show_ids': [8]})
+            assert uncertain.is_error
+            assert uncertain.structured_content['result']['deleted'] == {'shows': 0}

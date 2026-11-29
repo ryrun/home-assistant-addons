@@ -645,6 +645,16 @@ def create_app(options, data_dir=Path('/data'), http=None):
             return await change('append_list', list_id=list_id, movie_ids=movie_ids, show_ids=show_ids)
 
         @write_tool(destructive=True)
+        async def trakt_remove_from_private_list(list_id: Id, movie_ids: MediaIds | None = None,
+                                                 show_ids: MediaIds | None = None) -> WriteResult:
+            """Remove selected movies or shows from one private personal list by Trakt media ID.
+
+            Read the list first and show the user its name and the exact titles. All requested titles
+            must be present. Automatic undo is unavailable.
+            """
+            return await change('remove_list_items', list_id=list_id, movie_ids=movie_ids, show_ids=show_ids)
+
+        @write_tool(destructive=True)
         async def trakt_set_list_note(list_id: Id, list_item_id: Id,
                                       notes: Annotated[str, Field(max_length=500)]) -> WriteResult:
             """Replace the note on a private list item. Use the list item ID from trakt_get_list_items, and an empty string to clear the note."""

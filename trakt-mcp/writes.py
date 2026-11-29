@@ -18,10 +18,10 @@ from http_utils import bounded_request, retry_after
 from trakt_client import API_URL
 
 Id = Annotated[int, Field(strict=True, gt=0, le=2**63 - 1)]
-Action = Literal['create_list', 'append_list', 'set_list_note', 'reorder_list',
+Action = Literal['create_list', 'append_list', 'remove_list_items', 'set_list_note', 'reorder_list',
                  'add_watchlist', 'set_rating', 'add_favorites', 'add_collection', 'add_history']
 GROUP = {
-    'create_list': 'list', 'append_list': 'list', 'set_list_note': 'list',
+    'create_list': 'list', 'append_list': 'list', 'remove_list_items': 'list', 'set_list_note': 'list',
     'reorder_list': 'list', 'add_watchlist': 'watchlist', 'set_rating': 'ratings',
     'add_favorites': 'favorites', 'add_collection': 'collection', 'add_history': 'history',
 }
@@ -47,7 +47,7 @@ class WriteRequest(BaseModel):
         data = self.model_dump(exclude_none=True, exclude_defaults=True)
         action = self.action
         required = {
-            'create_list': {'name'}, 'append_list': {'list_id'},
+            'create_list': {'name'}, 'append_list': {'list_id'}, 'remove_list_items': {'list_id'},
             'set_list_note': {'list_id', 'list_item_id', 'notes'},
             'reorder_list': {'list_id', 'rank'}, 'set_rating': {'rating'},
         }.get(action, set())
@@ -297,8 +297,13 @@ class TraktWrites:
                 raise TraktError('Trakt did not return a usable list ID. Check your lists before retrying.')
             row['result'] = {'list_id': list_id}
         skipped = {}
-        if action == 'append_list':
-            existing = {(value[0], value[1]) for value in row['before'].values()}
+        if action in ('append_list', 'remove_list_items'):
+            existing = {(value[0], value[1]) for value in before.values()}
+        if action == 'remove_list_items':
+            requested = {(kind, entry['ids']['trakt']) for kind in ('movie', 'show')
+                         for entry in body.get(kind + 's', [])}
+            if not requested <= existing:
+                raise TraktError('Some requested titles are absent from this private list. Refresh the list before retrying.')
         if action in ('append_list', 'add_collection', 'add_watchlist'):
             for kind in ('movie', 'show', 'episode'):
                 group = kind + 's'
@@ -315,7 +320,9 @@ class TraktWrites:
                 row['undo'] = 'No entries were changed.'
                 return
         path, method = f'/users/me/lists/{list_id}/items', 'POST'
-        if action == 'set_list_note':
+        if action == 'remove_list_items':
+            path += '/remove'
+        elif action == 'set_list_note':
             path, method, body = f'{path}/{data["list_item_id"]}', 'PUT', {'notes': data['notes']}
         elif action == 'reorder_list':
             path, body = path + '/reorder', {'rank': data['rank']}
@@ -336,6 +343,15 @@ class TraktWrites:
             await self.client.snapshots.clear()
         if any(summary.get('not_found', {}).values()):
             raise TraktError('Trakt did not find some requested entries. Review the result before retrying.')
+
+        if action == 'remove_list_items':
+            expected = {kind: len(entries) for kind, entries in body.items()}
+            actual = response.get('deleted')
+            if not isinstance(actual, dict) or any(
+                type(actual.get(kind)) is not int or actual[kind] != count for kind, count in expected.items()
+            ):
+                raise TraktError('Trakt did not confirm every removal. Refresh the list before retrying.')
+            return
 
         if GROUP[action] in ('list', 'watchlist'):
             row['undo'] = 'Automatic undo unavailable because the exact change could not be verified.'

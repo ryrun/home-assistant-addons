@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.2
+
+- Allow removing selected movies and shows from a private list through MCP.
+  Verify membership and the reported removal counts. Explicit removals have no automatic undo.
+
 ## 0.5.1
 
 - Execute enabled Trakt changes through individual MCP tools. MCP annotations and
