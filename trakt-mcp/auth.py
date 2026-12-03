@@ -21,10 +21,11 @@ AUTH_URL = 'https://auth.trakt.tv/oauth'
 
 
 class Auth:
-    def __init__(self, http: httpx.AsyncClient, client_id: str, client_secret: str, path: Path, metrics=None):
+    def __init__(self, http: httpx.AsyncClient, client_id: str, client_secret: str, path: Path, metrics=None, *, standalone=False):
         self.http, self.client_id, self.client_secret = http, client_id, client_secret
         self.path = path
         self.metrics = metrics
+        self.standalone = standalone
         self.lock = asyncio.Lock()
         self.pending = None
         self.rate_limit_until = 0
@@ -41,7 +42,8 @@ class Auth:
             pass
         except (ValueError, KeyError, TypeError):
             self.tokens = None
-            logging.getLogger('trakt_mcp').warning('Invalid token file. Restart Trakt authorization through the add-on configuration.')
+            instructions = 'run trakt-mcp authorize' if standalone else 'use the add-on configuration'
+            logging.getLogger('trakt_mcp').warning('Invalid token file. Restart Trakt authorization: %s.', instructions)
 
     def _client_hash(self):
         return hashlib.sha256(self.client_id.encode()).hexdigest()
@@ -160,6 +162,8 @@ class Auth:
     async def access_token(self, rejected_token=None):
         async with self.lock:
             if not self.tokens:
+                if self.standalone:
+                    raise TraktError('Trakt is not connected. Check the container logs or run trakt-mcp authorize.')
                 raise TraktError('Trakt is not connected. Authorize through Home Assistant, or trakt_auth_start if enabled.')
             if self._needs_save:
                 self._save(self.tokens)
@@ -181,6 +185,8 @@ class Auth:
                 if error == 'invalid_grant':
                     self.tokens = None
                     self.path.unlink(missing_ok=True)
+                    if self.standalone:
+                        raise TraktError('Trakt authorization expired. Run trakt-mcp authorize in the container terminal.')
                     raise TraktError('Trakt authorization expired. Authorize again through Home Assistant or MCP.')
                 raise TraktError('Trakt token refresh rejected. Check client configuration; saved tokens were retained.')
             check_response(response)

@@ -18,3 +18,5 @@
 !web/
 !web/**
 !writes.py
+
+!standalone.py

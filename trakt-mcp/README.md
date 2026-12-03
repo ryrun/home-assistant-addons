@@ -1,6 +1,6 @@
 # Trakt MCP Server
 
-Experimental Home Assistant add-on (0.5.2) for personal movie and series data from Trakt.tv.
+Experimental Home Assistant add-on (0.6.0) for personal movie and series data from Trakt.tv.
 AI assistants receive read access by default through authenticated MCP Streamable HTTP
 at `http://homeassistant.local:8765/mcp`.
 
@@ -8,6 +8,10 @@ Setup uses the existing Home Assistant configuration and log tabs. A compact
 service monitor opens inside HA through Ingress, showing requests,
 latency, cache efficiency, errors, and process resources. No separate dashboard
 port is published. The server has no chatbot or built-in LLM.
+
+For a NAS or another Docker host, see [Standalone Docker setup](DOCKER.md).
+It uses the same MCP tools and supports Trakt setup from container logs or the
+container terminal.
 
 ## Features
 

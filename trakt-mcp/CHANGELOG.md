@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0
+
+- Add a standalone Docker Compose deployment with environment configuration,
+  persistent OAuth and cache storage, and no dashboard listener.
+- Support Trakt device authorization from the container logs or terminal.
+  Home Assistant continues to use Supervisor options and Ingress.
+
 ## 0.5.2
 
 - Allow removing selected movies and shows from a private list through MCP.

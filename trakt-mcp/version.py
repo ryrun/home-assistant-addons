@@ -1,2 +1,2 @@
 """Shared runtime version, aligned with the Home Assistant add-on manifest."""
-VERSION = '0.5.2'
+VERSION = '0.6.0'

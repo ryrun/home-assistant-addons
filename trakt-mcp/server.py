@@ -9,6 +9,7 @@ import logging
 import os
 import sqlite3
 import signal
+import sys
 import math
 from pathlib import Path
 from typing import Annotated, Literal, Any
@@ -34,6 +35,7 @@ from discovery import SmartLists, SmartListFilters, RecommendationFilters
 from writes import Id, TraktWrites, WritePermissions, WriteRequest
 from version import VERSION
 from setup_flow import authorize_from_home_assistant
+from standalone import LocalAuthorization, authorize, docker_options
 
 LOGGER = logging.getLogger("trakt_mcp")
 
@@ -147,14 +149,16 @@ def validate_options(options):
     return client_id, token
 
 
-def create_app(options, data_dir=Path('/data'), http=None):
+def create_app(options, data_dir=Path('/data'), http=None, *, docker_permissions=None):
     client_id, token = validate_options(options)
     metrics = Metrics()
     instrument_tool = partial(safe_tool, metrics=metrics, slots=asyncio.Semaphore(MAX_ACTIVE_TOOLS))
     owned_http = http is None
     http = http or httpx.AsyncClient(timeout=httpx.Timeout(20, connect=10), follow_redirects=False,
                                      limits=httpx.Limits(max_connections=6, max_keepalive_connections=4))
-    auth = Auth(http, client_id, options.get('trakt_client_secret', ''), data_dir / 'oauth.json', metrics=metrics)
+    standalone = docker_permissions is not None
+    auth = Auth(http, client_id, options.get('trakt_client_secret', ''), data_dir / 'oauth.json',
+                metrics=metrics, standalone=standalone)
     ttl = options.get('cache_ttl_seconds', 3600)
     try:
         cache = PublicCache(data_dir / 'public-cache.sqlite3', ttl) if ttl else None
@@ -163,8 +167,9 @@ def create_app(options, data_dir=Path('/data'), http=None):
         cache = None
     client = TraktClient(http, auth, client_id, cache, personal_cache=options.get('personal_cache_enabled', True), metrics=metrics)
     library = LibraryReader(client)
-    permissions = WritePermissions(data_dir / 'write-permissions.json')
-    writes = TraktWrites(client, permissions.active)
+    permissions = None if standalone else WritePermissions(data_dir / 'write-permissions.json')
+    writes = TraktWrites(client, docker_permissions if standalone else permissions.active)
+    local_auth = LocalAuthorization(auth, data_dir) if standalone else None
 
     @asynccontextmanager
     async def lifespan(_):
@@ -173,7 +178,8 @@ def create_app(options, data_dir=Path('/data'), http=None):
         LOGGER.info('Trakt authorization status: %s', 'tokens stored' if auth.tokens else 'not connected')
         setup = asyncio.create_task(authorize_from_home_assistant(auth)) if options.get('authorize_trakt', False) else None
         try:
-            yield
+            async with local_auth.serve() if local_auth else nullcontext():
+                yield
         finally:
             metrics.ready = False
             if setup:
@@ -221,7 +227,7 @@ def create_app(options, data_dir=Path('/data'), http=None):
         Stored credentials do not prove that the upstream service currently accepts them.
         """
         return {'server': 'ready', 'server_version': VERSION, 'trakt_tokens_stored': auth.tokens is not None and not auth._needs_save,
-                'trakt_authorization_pending': auth.pending is not None,
+                'trakt_authorization_pending': bool(auth.pending and auth.pending['expires'] > time.monotonic()),
                 'cache': await cache.status() if cache else {'enabled': False},
                 'personal_cache': client.snapshots.status() if client.snapshots else {'enabled': False},
                 'mcp_authorization_tools_enabled': options.get('enable_mcp_auth_tools', False),
@@ -744,7 +750,7 @@ def create_app(options, data_dir=Path('/data'), http=None):
                                   auth.pending.get('next_poll', 0) if auth.pending else 0) - time.monotonic()))}}
 
     protected = BearerGate(app, token, parse_networks(options.get('allowed_networks', DEFAULT_NETWORKS)), metrics)
-    protected.dashboard = create_dashboard(statistics, permissions)
+    protected.dashboard = None if standalone else create_dashboard(statistics, permissions)
     protected.metrics = metrics
     return protected
 
@@ -759,8 +765,9 @@ class ManagedServer(uvicorn.Server):
 async def serve_apps(app, level, *, host='0.0.0.0', mcp_port=8765, ingress_port=8099):
     common = dict(host=host, log_level=level, access_log=False, proxy_headers=False, limit_concurrency=32,
                   timeout_graceful_shutdown=15)
-    servers = [ManagedServer(uvicorn.Config(app, port=mcp_port, **common)),
-               ManagedServer(uvicorn.Config(app.dashboard, port=ingress_port, lifespan='off', **common))]
+    servers = [ManagedServer(uvicorn.Config(app, port=mcp_port, **common))]
+    if app.dashboard is not None:
+        servers.append(ManagedServer(uvicorn.Config(app.dashboard, port=ingress_port, lifespan='off', **common)))
     loop = asyncio.get_running_loop()
     stop = asyncio.Event()
     for signum in (signal.SIGINT, signal.SIGTERM):
@@ -798,23 +805,36 @@ def log_startup_failure(stage, error):
                       stage, type(error).__name__, errno, location)
 
 
-def main():
+def main(args=()):
     os.umask(0o077)
     stage = 'reading options'
     try:
-        options = json.loads(Path(os.environ.get('TRAKT_OPTIONS_FILE', '/data/options.json')).read_text())
+        mode = os.environ.get('TRAKT_MODE', 'home-assistant')
+        if mode not in ('home-assistant', 'docker'):
+            raise TraktError('TRAKT_MODE must be home-assistant or docker.')
+        data_dir = Path(os.environ.get('TRAKT_DATA_DIR', '/data'))
+        if args:
+            if mode != 'docker' or tuple(args) != ('authorize',):
+                raise TraktError('The authorize command is available in Docker mode.')
+            raise SystemExit(asyncio.run(authorize(data_dir)))
+        if mode == 'docker':
+            options, permissions = docker_options(os.environ)
+        else:
+            options = json.loads(Path(os.environ.get('TRAKT_OPTIONS_FILE', '/data/options.json')).read_text())
+            permissions = None
         stage = 'validating configuration'
         validate_options(options)
         level = options.get('log_level', 'info')
         logging.basicConfig(level=level.upper())
+        if mode == 'docker':
+            logging.getLogger('trakt_mcp.device_setup').setLevel(logging.WARNING)
         # HTTP debug logs can contain credential-bearing URLs or metadata from upstream.
         for name in ('httpx', 'httpx2', 'httpcore', 'httpcore2', 'mcp'):
             logging.getLogger(name).setLevel(logging.WARNING)
-        data_dir = Path(os.environ.get('TRAKT_DATA_DIR', '/data'))
         stage = 'preparing persistent storage and runtime user'
         drop_privileges(data_dir)
         stage = 'initializing MCP server'
-        app = create_app(options, data_dir)
+        app = create_app(options, data_dir, docker_permissions=permissions)
     except Exception as error:
         log_startup_failure(stage, error)
         raise SystemExit(1) from None
@@ -822,4 +842,4 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    main(sys.argv[1:])

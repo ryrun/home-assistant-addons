@@ -2,7 +2,11 @@ import json
 import os
 from unittest.mock import Mock
 
+from writes import PERMISSIONS
+
+import httpx
 import pytest
+import time
 
 import server
 
@@ -62,7 +66,7 @@ def test_unexpected_startup_errors_report_stage_without_raw_exception(startup, c
     options, prepare = startup
     options.write_text(json.dumps({'trakt_client_id': 'id', 'mcp_auth_token': 'x' * 48,
                                   'trakt_client_secret': ''}))
-    def fail(*args):
+    def fail(*args, **kwargs):
         if kind is PermissionError:
             raise PermissionError(1, 'private-secret', '/private-token-file')
         raise TypeError('private-secret')
@@ -78,3 +82,38 @@ def test_unexpected_startup_errors_report_stage_without_raw_exception(startup, c
     assert 'errno=1' in caplog.text if stage == 'storage' else 'errno=None' in caplog.text
     assert 'private-' not in caplog.text
     assert 'Traceback' not in caplog.text
+
+
+def test_default_startup_reads_existing_supervisor_options_and_state(startup, monkeypatch):
+    options, prepare = startup
+    data = options.parent
+    monkeypatch.delenv('TRAKT_MODE', raising=False)
+    monkeypatch.setenv('TRAKT_WRITE_LIST', 'false')
+    options.write_text(json.dumps({'trakt_client_id': 'id', 'mcp_auth_token': 'x' * 48,
+                                   'cache_ttl_seconds': 0}))
+    (data / 'oauth.json').write_text(json.dumps({
+        'access_token': 'old', 'refresh_token': 'refresh',
+        'created_at': int(time.time()), 'expires_in': 3600,
+    }))
+    (data / 'write-permissions.json').write_text(json.dumps({
+        key: key == 'list' for key in PERMISSIONS
+    }))
+    inspected = []
+
+    async def serve(app, level):
+        assert level == 'info'
+        async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app.dashboard, client=('172.30.32.2', 12345)),
+                base_url='http://ingress') as dashboard:
+            response = await dashboard.get('/api/stats')
+            assert response.status_code == 200
+            stats = response.json()
+            assert stats['authorization'] == 'Credentials stored'
+            assert stats['write_permissions']['active']['list'] is True
+            assert 'trakt_remove_from_private_list' in {tool['name'] for tool in stats['registered_tools']}
+            inspected.append(True)
+
+    monkeypatch.setattr(server, 'serve_apps', serve)
+    server.main()
+    prepare.assert_called_once_with(data)
+    assert inspected == [True]
