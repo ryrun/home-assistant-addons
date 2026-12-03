@@ -1,5 +1,58 @@
 # Changelog
 
+## [1.25.2-ha4] - 2026/09/08
+
+- Add an opt-in expert setting for blocklists up to 64 MiB and 3,000,000 domains, while retaining the standard 10 MiB and 500,000-domain limits by default
+- Stream blocklist downloads, parsing, external deduplication, whitelist filtering, and Unbound config generation through temporary files to keep memory use bounded
+- Enforce per-source, combined-domain, and temporary-data limits, retaining the previous active rules if processing or the reload command fails
+- Document the substantial memory and startup-time requirements of multi-million-domain feeds
+
+## [1.25.2-ha3] - 2026/09/07
+
+- Fix blocklists containing one domain per line being silently parsed as zero domains (issue #23)
+- Support plain-domain, hosts, wildcard-domain, and Adblock domain-rule formats through one shared, strictly validating parser
+- Report lists containing no supported domains as errors instead of successful empty refreshes
+- Keep existing compiled rules when every configured list fails to download or parse
+
+## [1.25.2-ha2] - 2026/08/19
+
+- Add a per-record ACME DNS-01 switch that preserves local A resolution while allowing public certificate authorities to resolve `_acme-challenge.<hostname>`
+- Preserve ACME DNS-01 choices in version 2 settings backups while continuing to accept version 1 backups
+- Run the Unbound unit tests before building release images
+
+## [1.25.2-ha1] - 2026/08/14
+
+- Upgrade the Alpine-packaged Unbound from 1.25.1 to 1.25.2
+- Include upstream security and robustness fixes for DNSSEC validation, DNS64, auth zones, cache handling, and malformed input
+- Show the underlying Unbound version in the Overview server information bar
+- Add versioned JSON export/import for UI settings, DNS lists and records, stub zones, and known custom configuration files, with validation and rollback on failure (issue #20)
+- No addon config schema changes; existing settings continue to work as-is
+
+## [1.25.1-ha1] - 2026/06/21
+
+- Rebase on Alpine 3.24 base image and upgrade Unbound 1.24.2 → 1.25.1
+- 1.25.1 is a security release: 11 CVEs fixed upstream, including a potential remote code execution in DNSSEC validation (CVE-2026-33278), cache poisoning, multiple crashes, and the "Jiggle Attack" mitigation — see https://nlnetlabs.nl/projects/unbound/security-advisories/ for the full list
+- No addon config schema changes; existing settings continue to work as-is
+
+## [1.24.2-ha38] - 2026/05/23
+
+- Fix DNS-over-TLS forwarding: emit `tls-cert-bundle: "/etc/ssl/cert.pem"` when forward TLS is enabled so upstream certs validate against the system CA store — without this, every DoT handshake failed with "self-signed certificate in certificate chain" (issue #19)
+- Pin `ca-certificates-bundle` explicitly in the image so the bundle is guaranteed present regardless of openssl's transitive deps
+
+## [1.24.2-ha37] - 2026/05/22
+
+- Add overlay-file mode: when the standard custom-config toggle is off, the addon now picks up `/config/unbound-overlay.conf` (injected at the end of the generated `server:` block) and `/config/unbound-extra.conf` (appended after `server:` for full top-level sections like `auth-zone:` / `view:` / `forward-zone:`) — closes issues #10 and #11
+- Overlay files are opt-in by presence; existing users with `custom_config: false` or `true` are unaffected unless they drop one of the new filenames
+- If `unbound-checkconf` rejects the combined config, the addon retries without overlays, logs a warning, and surfaces the error in the Advanced tab so DNS stays up while the snippet is fixed
+- Boot order updated: blocklist/local-records init now happens before config generation so the validator sees all include targets
+- Web UI: added an "Overlay Files" section in the Advanced tab with file-presence status and a fallback banner
+
+## [1.24.2-ha36] - 2026/05/22
+
+- Add EDNS Client Subnet (ECS) toggle in Security & Privacy tab (issue #18)
+- When enabled, the `subnetcache` module is loaded ahead of `validator`/`iterator` and ECS is forwarded for all zones (`client-subnet-zone: "."`) with privacy-preserving defaults: IPv4 truncated to /24, IPv6 to /56
+- Note: unbound stays on 1.24.2 from Alpine 3.23; upstream 1.25.1 will land once it reaches the stable Alpine branch
+
 ## [1.24.2-ha35] - 2026/05/03
 
 - Fix Query Log tab showing garbage rows from non-query `info:` lines (issue #17)

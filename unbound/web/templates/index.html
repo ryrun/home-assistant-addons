@@ -592,6 +592,12 @@
             gap: 10px;
             margin-top: 4px;
         }
+        .backup-actions {
+            display: flex;
+            gap: 10px;
+            flex-wrap: wrap;
+            margin-top: 14px;
+        }
     </style>
     <script>
         // Restore theme before render to prevent flash
@@ -647,6 +653,11 @@
 
         <!-- Server info bar -->
         <div class="info-bar">
+            <div class="info-item">
+                <span class="info-label">Unbound</span>
+                <span class="info-value" id="unbound-version">--</span>
+            </div>
+            <span class="info-sep">&middot;</span>
             <div class="info-item">
                 <span class="info-label">Uptime</span>
                 <span class="info-value" id="uptime">--</span>
@@ -708,6 +719,7 @@
         <div class="section">
             <h2>Blocklists</h2>
             <div id="blocklist-status" class="status-msg"></div>
+            <p class="text-muted" style="margin-bottom:12px">Supported formats: one domain per line, hosts files, <code>*.example.com</code> wildcard domains, and <code>||example.com^</code> Adblock rules. The standard limit is 10 MiB and 500,000 domains per source; expert mode is available under Advanced.</p>
             <div class="add-form">
                 <input type="text" id="new-url" placeholder="https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts">
                 <button class="btn-primary" onclick="addBlocklist()">Add</button>
@@ -761,11 +773,18 @@
     <div class="tab-content" id="tab-local-records">
         <div class="section">
             <h2>Local DNS Records</h2>
-            <p class="text-muted" style="margin-bottom:12px">Custom hostname-to-IP mappings. Changes take effect immediately.</p>
+            <p class="text-muted" style="margin-bottom:12px">Custom hostname-to-IP mappings. Enable ACME DNS-01 to let public certificate authorities resolve <code>_acme-challenge.&lt;hostname&gt;</code>. Changes take effect immediately.</p>
             <div id="local-records-status" class="status-msg"></div>
-            <div class="add-form">
+            <div class="add-form" style="flex-wrap:wrap">
                 <input type="text" id="new-record-hostname" placeholder="myserver.local">
                 <input type="text" id="new-record-ip" placeholder="192.168.1.100" style="max-width:200px">
+                <div style="display:flex;align-items:center;gap:8px;white-space:nowrap">
+                    <label class="toggle" title="Allow public ACME DNS-01 challenge lookups">
+                        <input type="checkbox" id="new-record-allow-acme">
+                        <span class="toggle-slider"></span>
+                    </label>
+                    <span>ACME DNS-01</span>
+                </div>
                 <button class="btn-primary" onclick="addLocalRecord()">Add</button>
             </div>
             <table>
@@ -774,11 +793,12 @@
                         <th>#</th>
                         <th>Hostname</th>
                         <th>IP Address</th>
+                        <th>ACME DNS-01</th>
                         <th>Action</th>
                     </tr>
                 </thead>
                 <tbody id="local-records-body">
-                    <tr><td colspan="4" class="empty-state">No local records</td></tr>
+                    <tr><td colspan="5" class="empty-state">No local records</td></tr>
                 </tbody>
             </table>
         </div>
@@ -1071,6 +1091,12 @@
                 </div>
                 <div class="setting-input"><label class="toggle"><input type="checkbox" id="cfg-use_caps_for_id"><span class="toggle-slider"></span></label></div>
             </div>
+            <div class="setting-row">
+                <div class="setting-label">EDNS Client Subnet (ECS)
+                    <span class="tooltip-icon">?<span class="tooltip-text">Send a truncated form of your network address to upstream/authoritative servers so CDNs can return a geographically closer edge. Improves streaming/CDN performance at the cost of some privacy (clients are revealed at /24 IPv4 and /56 IPv6 granularity).</span></span>
+                </div>
+                <div class="setting-input"><label class="toggle"><input type="checkbox" id="cfg-enable_ecs"><span class="toggle-slider"></span></label></div>
+            </div>
         </div>
         <div class="save-bar">
             <button class="btn-success" onclick="saveSettings()">Save &amp; Apply</button>
@@ -1080,6 +1106,32 @@
 
     <!-- ==================== Tab: Advanced ==================== -->
     <div class="tab-content" id="tab-advanced">
+        <!-- Backup and Restore -->
+        <div class="section">
+            <h2>Backup &amp; Restore</h2>
+            <div id="settings-backup-status" class="status-msg"></div>
+            <p class="text-muted">Export all web UI settings, blocklist URLs, whitelist entries, local records, stub zones, and known custom configuration files to one portable JSON file.</p>
+            <div class="backup-actions">
+                <button class="btn-primary" onclick="exportSettings()">Export Settings</button>
+                <button class="btn-secondary" onclick="document.getElementById('settings-import-file').click()">Import Settings</button>
+                <input type="file" id="settings-import-file" accept=".json,application/json" hidden onchange="importSettings(this.files[0])">
+            </div>
+            <p class="text-muted" style="margin-top:10px">Import replaces the current settings after validation. Refresh blocklists afterward to download their contents. Files referenced by a custom config beyond <code>unbound.conf</code>, <code>unbound-overlay.conf</code>, and <code>unbound-extra.conf</code> must be copied separately.</p>
+        </div>
+
+        <!-- Expert Blocklists -->
+        <div class="section">
+            <h2>Expert Blocklists</h2>
+            <div class="setting-row">
+                <div class="setting-label">Allow very large blocklists</div>
+                <div class="setting-input">
+                    <label class="toggle"><input type="checkbox" id="cfg-allow_large_blocklists"><span class="toggle-slider"></span></label>
+                    <p class="text-error" style="margin-top:6px"><strong>I understand the risk:</strong> raises limits to 64 MiB and 3,000,000 domains. Very large lists can require several GB of RAM, significantly delay startup and reloads, or cause the addon to be terminated for excessive memory use.</p>
+                    <p class="text-muted" style="margin-top:6px">Takes effect on the next blocklist refresh or addon restart. Limits remain enforced even in expert mode.</p>
+                </div>
+            </div>
+        </div>
+
         <!-- Custom Config -->
         <div class="section">
             <h2>Custom Config</h2>
@@ -1091,6 +1143,31 @@
                     <p class="text-muted" style="margin-top:6px">When enabled, place your config at the addon's <code>/config</code> mount (host path: <code>/addon_configs/&lt;slug&gt;_unbound/unbound.conf</code>). All other settings are ignored.</p>
                     <button class="btn-primary btn-sm" style="margin-top:8px" onclick="validateCustomConfig()">Validate Custom Config</button>
                     <div id="custom-config-validate-result" class="status-msg" style="margin-top:8px"></div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Overlay Files -->
+        <div class="section">
+            <h2>Overlay Files</h2>
+            <div id="overlay-warning" class="status-msg" style="display:none;background:var(--status-warning-bg);color:var(--status-warning-text);border:1px solid var(--status-warning-border);white-space:pre-wrap;"></div>
+            <p class="text-muted">Optional snippet files that augment the generated config without taking over fully. Active only when <em>Use custom unbound.conf</em> is off. If <code>unbound-checkconf</code> rejects the combined config, overlays are dropped and the addon falls back to the GUI-only config.</p>
+            <div class="setting-row">
+                <div class="setting-label"><code>unbound-overlay.conf</code>
+                    <span class="tooltip-icon">?<span class="tooltip-text">Lines are injected at the end of the generated server: block. Use it to add or override server: directives like local-zone, private-address, access-control-tag. Do NOT wrap contents in a server: header.</span></span>
+                </div>
+                <div class="setting-input">
+                    <span id="overlay-status" class="text-muted">checking…</span>
+                    <p class="text-muted" style="margin-top:4px">Host path: <code>/addon_configs/&lt;slug&gt;_unbound/unbound-overlay.conf</code></p>
+                </div>
+            </div>
+            <div class="setting-row">
+                <div class="setting-label"><code>unbound-extra.conf</code>
+                    <span class="tooltip-icon">?<span class="tooltip-text">Appended after the server: block. Use it for whole top-level sections: stub-zone, forward-zone, auth-zone, view, python.</span></span>
+                </div>
+                <div class="setting-input">
+                    <span id="extra-status" class="text-muted">checking…</span>
+                    <p class="text-muted" style="margin-top:4px">Host path: <code>/addon_configs/&lt;slug&gt;_unbound/unbound-extra.conf</code></p>
                 </div>
             </div>
         </div>
@@ -1313,6 +1390,7 @@
                 document.getElementById("blocked-domains").textContent = data.blocked_domains.toLocaleString();
 
                 // Info bar
+                document.getElementById("unbound-version").textContent = data.unbound_version || "--";
                 document.getElementById("uptime").textContent = formatUptime(data.uptime);
                 document.getElementById("num-threads").textContent = data.num_threads;
                 document.getElementById("recursion-avg").textContent = formatRecursion(data.recursion_time_avg);
@@ -1537,7 +1615,7 @@
                 var data = await res.json();
                 var tbody = document.getElementById("local-records-body");
                 if (data.length === 0) {
-                    tbody.innerHTML = '<tr><td colspan="4" class="empty-state">No local records</td></tr>';
+                    tbody.innerHTML = '<tr><td colspan="5" class="empty-state">No local records</td></tr>';
                     return;
                 }
                 tbody.innerHTML = data.map(function(rec, i) {
@@ -1545,6 +1623,10 @@
                         '<td>' + i + '</td>' +
                         '<td>' + escapeHtml(rec.hostname) + '</td>' +
                         '<td>' + escapeHtml(rec.ip) + '</td>' +
+                        '<td><label class="toggle" title="Allow public ACME DNS-01 challenge lookups">' +
+                            '<input type="checkbox" ' + (rec.allow_acme_challenge ? 'checked ' : '') +
+                            'onchange="updateLocalRecordAcme(' + i + ', this.checked, this)">' +
+                            '<span class="toggle-slider"></span></label></td>' +
                         '<td><button class="btn-danger btn-sm" onclick="removeLocalRecord(' + i + ')">Remove</button></td>' +
                         '</tr>';
                 }).join("");
@@ -1556,6 +1638,7 @@
         async function addLocalRecord() {
             var hostnameInput = document.getElementById("new-record-hostname");
             var ipInput = document.getElementById("new-record-ip");
+            var allowAcmeInput = document.getElementById("new-record-allow-acme");
             var hostname = hostnameInput.value.trim();
             var ip = ipInput.value.trim();
             if (!hostname || !ip) return;
@@ -1563,18 +1646,52 @@
                 var res = await fetch(apiUrl("/api/local-records"), {
                     method: "POST",
                     headers: {"Content-Type": "application/json"},
-                    body: JSON.stringify({hostname: hostname, ip: ip})
+                    body: JSON.stringify({
+                        hostname: hostname,
+                        ip: ip,
+                        allow_acme_challenge: allowAcmeInput.checked
+                    })
                 });
                 var data = await res.json();
                 if (res.ok) {
                     hostnameInput.value = "";
                     ipInput.value = "";
+                    allowAcmeInput.checked = false;
                     showSectionStatus("local-records-status", "Record added and Unbound reloaded.", "success");
                     fetchLocalRecords();
                 } else {
                     showSectionStatus("local-records-status", data.error || "Failed to add", "error");
                 }
             } catch (e) {
+                showSectionStatus("local-records-status", "Failed: " + e.message, "error");
+            }
+        }
+
+        async function updateLocalRecordAcme(idx, enabled, input) {
+            input.disabled = true;
+            try {
+                var res = await fetch(apiUrl("/api/local-records/" + idx), {
+                    method: "PATCH",
+                    headers: {"Content-Type": "application/json"},
+                    body: JSON.stringify({allow_acme_challenge: enabled})
+                });
+                var data = await res.json();
+                if (res.ok) {
+                    showSectionStatus(
+                        "local-records-status",
+                        "ACME DNS-01 " + (enabled ? "enabled" : "disabled") + " and Unbound reloaded.",
+                        "success"
+                    );
+                    await fetchLocalRecords();
+                    input.disabled = false;
+                } else {
+                    input.checked = !enabled;
+                    input.disabled = false;
+                    showSectionStatus("local-records-status", data.error || "Failed to update", "error");
+                }
+            } catch (e) {
+                input.checked = !enabled;
+                input.disabled = false;
                 showSectionStatus("local-records-status", "Failed: " + e.message, "error");
             }
         }
@@ -1813,6 +1930,22 @@
                 } else {
                     warningEl.style.display = "none";
                 }
+
+                // Show overlay warning banner if present
+                var overlayWarnEl = document.getElementById("overlay-warning");
+                if (data.overlay_warning) {
+                    overlayWarnEl.textContent = data.overlay_warning;
+                    overlayWarnEl.style.display = "block";
+                } else {
+                    overlayWarnEl.style.display = "none";
+                }
+
+                // Update overlay file status indicators
+                var st = data.overlay_status || {};
+                var ovEl = document.getElementById("overlay-status");
+                if (ovEl) ovEl.textContent = st.overlay_present ? "Detected — applied" : "Not present";
+                var exEl = document.getElementById("extra-status");
+                if (exEl) exEl.textContent = st.extra_present ? "Detected — applied" : "Not present";
             } catch (e) {
                 console.error("Failed to fetch settings:", e);
                 showToast("Failed to load settings: " + e.message, "error");
@@ -1821,11 +1954,12 @@
 
         function renderSettings(config, schema) {
             // Boolean toggles
-            var boolKeys = ["custom_config", "do_ip4", "do_ip6", "prefer_ip4",
+            var boolKeys = ["custom_config", "allow_large_blocklists", "do_ip4", "do_ip6", "prefer_ip4",
                             "forward_tls", "prefetch", "minimal_responses",
                             "serve_expired", "aggressive_nsec",
                             "enable_dnssec", "qname_minimisation",
                             "hide_identity", "hide_version", "use_caps_for_id",
+                            "enable_ecs",
                             "log_queries", "log_replies"];
             boolKeys.forEach(function(key) {
                 var el = document.getElementById("cfg-" + key);
@@ -1890,11 +2024,12 @@
         function collectSettings() {
             var config = {};
             // Booleans
-            ["custom_config", "do_ip4", "do_ip6", "prefer_ip4",
+            ["custom_config", "allow_large_blocklists", "do_ip4", "do_ip6", "prefer_ip4",
              "forward_tls", "prefetch", "minimal_responses",
              "serve_expired", "aggressive_nsec",
              "enable_dnssec", "qname_minimisation",
              "hide_identity", "hide_version", "use_caps_for_id",
+             "enable_ecs",
              "log_queries", "log_replies"].forEach(function(key) {
                 var el = document.getElementById("cfg-" + key);
                 if (el) config[key] = el.checked;
@@ -1911,6 +2046,71 @@
             config.access_control = settingsAcl.slice();
             config.forward_servers = settingsForward.slice();
             return config;
+        }
+
+        async function exportSettings() {
+            try {
+                var res = await fetch(apiUrl("/api/settings/export"));
+                if (!res.ok) {
+                    var error = await res.json();
+                    throw new Error(error.message || "Export failed");
+                }
+                var blob = await res.blob();
+                var disposition = res.headers.get("Content-Disposition") || "";
+                var match = disposition.match(/filename="([^"]+)"/);
+                var filename = match ? match[1] : "unbound-settings.json";
+                var link = document.createElement("a");
+                var objectUrl = URL.createObjectURL(blob);
+                link.href = objectUrl;
+                link.download = filename;
+                document.body.appendChild(link);
+                link.click();
+                link.remove();
+                setTimeout(function() { URL.revokeObjectURL(objectUrl); }, 0);
+                showSectionStatus("settings-backup-status", "Settings exported.", "success");
+            } catch (e) {
+                showSectionStatus("settings-backup-status", "Export failed: " + e.message, "error");
+            }
+        }
+
+        async function importSettings(file) {
+            var input = document.getElementById("settings-import-file");
+            if (!file) return;
+            if (file.size > 2 * 1024 * 1024) {
+                showSectionStatus("settings-backup-status", "Backup is larger than 2 MiB.", "error");
+                input.value = "";
+                return;
+            }
+            if (!confirm("Import this backup and replace all current Unbound settings?")) {
+                input.value = "";
+                return;
+            }
+
+            try {
+                var backup = JSON.parse(await file.text());
+                showSectionStatus("settings-backup-status", "Validating and applying backup...", "success");
+                var res = await fetch(apiUrl("/api/settings/import"), {
+                    method: "POST",
+                    headers: {"Content-Type": "application/json"},
+                    body: JSON.stringify(backup)
+                });
+                var data = await res.json();
+                if (!res.ok || !data.ok) throw new Error(data.message || "Import failed");
+
+                settingsLoaded = false;
+                await fetchSettings();
+                fetchBlocklists();
+                fetchWhitelist();
+                fetchLocalRecords();
+                fetchStubZones();
+                fetchStats();
+                showSectionStatus("settings-backup-status", data.message, "success");
+                showToast("Settings import complete.", "success");
+            } catch (e) {
+                showSectionStatus("settings-backup-status", "Import failed: " + e.message, "error");
+            } finally {
+                input.value = "";
+            }
         }
 
         async function saveSettings() {

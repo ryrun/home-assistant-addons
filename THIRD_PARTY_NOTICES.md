@@ -36,7 +36,7 @@ relicensed by this repository's MIT license.
 - Imported path in this repository: `unbound/`
 - Original source: https://github.com/fenio/ha-addons/tree/main/unbound
 - Original repository: https://github.com/fenio/ha-addons
-- Imported from commit: `633f0f7ef8b57cdeec7482bda93673ef043d13f2`
+- Imported from commit: `3bc05b99c39edbf48f38d6d8716c1ccbce7e4c1a`
 - Original path: `unbound/`
 - License: MIT
 

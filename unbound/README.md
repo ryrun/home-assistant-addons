@@ -12,11 +12,12 @@ A self-managed Home Assistant add-on providing a recursive DNS resolver using [U
 - Dark mode
 
 ### DNS Management
-- **Blocklists**: Add/remove blocklist URLs, one-click refresh & apply, automatic daily refresh
+- **Blocklists**: Add/remove plain-domain, hosts, wildcard-domain, and Adblock-format list URLs; one-click refresh & apply; automatic daily refresh
 - **Whitelist**: Exclude domains from blocklists
-- **Local DNS Records**: Custom hostname-to-IP mappings with instant apply
+- **Local DNS Records**: Custom hostname-to-IP mappings with instant apply and per-record public ACME DNS-01 exceptions
 - **Cache Controls**: Flush individual domains or entire cache
 - **Query Log**: Recent queries viewer, top domains chart, filter by domain/client
+- **Backup & Restore**: Export or import all web UI settings as a portable JSON file
 
 ### Server Settings (all hot-reloaded, no restart needed)
 - **Network**: Access control, forward servers, DNS-over-TLS, IPv4/IPv6
@@ -50,6 +51,12 @@ Settings are organized across dedicated tabs (Network, Performance, Cache, Secur
 
 The only option in the HA addon panel is `log_level` for controlling addon log verbosity.
 
+### Blocklist Formats
+
+Blocklists may contain one domain per line, hosts entries such as `0.0.0.0 example.com`, wildcard domains such as `*.example.com`, or Adblock domain rules such as `||example.com^`. Invalid entries are ignored, and existing compiled rules are retained if none of the configured lists can be downloaded and parsed.
+
+The standard safety limits are 10 MiB and 500,000 domains per source, 500,000 domains in the combined result, and 64 MiB of combined normalized temporary data. To process larger feeds, enable **Allow very large blocklists** under the **Advanced** tab. This expert setting raises those limits to 64 MiB per source, 3,000,000 domains per source and combined, and 256 MiB of combined normalized temporary data. Processing is disk-backed, but Unbound still needs enough memory to load every generated zone; multi-million-domain lists can require several GB of RAM, delay startup and reloads, or cause the addon to be terminated for excessive memory use.
+
 ### Custom Configuration
 
 For advanced users who need full control over `unbound.conf`:
@@ -60,9 +67,49 @@ For advanced users who need full control over `unbound.conf`:
 
 When custom config mode is enabled, all other settings are ignored.
 
+### Overlay Files (mix GUI + snippets)
+
+If you want most settings from the GUI but need a few extras unbound supports (e.g. `local-zone "x." nodefault` to free up reserved zones, `auth-zone:`, `view:`), drop one or both of these files into the addon config folder. Overlays are active whenever **Use custom unbound.conf** is **off**.
+
+- `/addon_configs/<slug>_unbound/unbound-overlay.conf` — lines are injected at the **end** of the generated `server:` block. Use this for extra `server:` directives. **Do not** wrap the contents in a `server:` header.
+
+  ```
+  local-zone: "yourdomain.lan." nodefault
+  local-zone: "168.192.in-addr.arpa." nodefault
+  private-address: 10.0.0.0/8
+  ```
+
+- `/addon_configs/<slug>_unbound/unbound-extra.conf` — appended **after** the `server:` block. Use this for whole top-level sections.
+
+  ```
+  auth-zone:
+      name: "lan."
+      zonefile: "/config/lan.zone"
+
+  view:
+      name: "guest"
+      local-zone: "internal.lan." refuse
+  ```
+
+Precedence: because unbound keeps the last occurrence of a scalar directive within `server:`, anything in `unbound-overlay.conf` overrides the corresponding GUI value. List-type directives (`local-zone`, `access-control`, …) stack.
+
+If the combined config fails `unbound-checkconf`, the addon falls back to GUI-only and shows a banner in the **Advanced** tab with the validation error so you can fix the snippet without losing DNS.
+
 ### First Run
 
 On first startup, the addon creates a default configuration. After that, all settings live in `/data/config.json` and are managed exclusively through the web UI.
+
+### Backup and Restore
+
+The **Advanced** tab can export all web UI settings, blocklist URLs, whitelist entries, local records (including ACME DNS-01 choices), stub zones, and the known custom configuration files to a versioned JSON backup. Import validates the complete backup, restores the previous files if configuration validation or reload fails, and applies the settings. Version 1 backups remain supported and default their local records to ACME DNS-01 disabled. After import, refresh blocklists from the **Blocklists** tab (or restart the addon) to download and apply their contents.
+
+The export includes `unbound.conf`, `unbound-overlay.conf`, and `unbound-extra.conf` when present. Any other files referenced by custom configuration, such as zone files or certificates, must be backed up separately. Home Assistant backups remain the recommended way to back up the complete addon data directory.
+
+### Local Records and ACME
+
+Local records use Unbound `redirect` zones so the configured A record remains authoritative on your network. Enable **ACME DNS-01** on an individual record to add a more-specific transparent zone for `_acme-challenge.<hostname>`. Public certificate authorities can then resolve DNS-01 challenges without changing the local A response or exposing unrelated subdomains.
+
+If you previously added the same `_acme-challenge` exception to `unbound-overlay.conf`, remove that manual line before enabling the record's ACME DNS-01 switch to avoid duplicate local-zone declarations.
 
 ## Network Configuration
 

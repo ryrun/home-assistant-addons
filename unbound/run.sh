@@ -1,6 +1,7 @@
 #!/usr/bin/with-contenv bashio
 # shellcheck shell=bash
 set -e
+set -o pipefail
 
 bashio::log.level "$(bashio::config 'log_level')"
 bashio::log.info "Starting Unbound DNS resolver ($(bashio::addon.version))..."
@@ -10,7 +11,6 @@ BLOCKLISTS_FILE="/data/blocklists.json"
 BLOCKLIST_CONF="/etc/unbound/blocklist.conf"
 WHITELIST_FILE="/data/whitelist.json"
 LOCAL_RECORDS_FILE="/data/local_records.json"
-LOCAL_RECORDS_CONF="/etc/unbound/local_records.conf"
 
 # Initialize blocklists file if it doesn't exist
 init_blocklists() {
@@ -26,7 +26,7 @@ apply_blocklists() {
 
     if [ ! -f "${BLOCKLISTS_FILE}" ]; then
         # No blocklists configured, write empty conf
-        > "${BLOCKLIST_CONF}"
+        : > "${BLOCKLIST_CONF}"
         return
     fi
 
@@ -34,72 +34,80 @@ apply_blocklists() {
     count=$(jq '. | length' "${BLOCKLISTS_FILE}")
     if [ "${count}" = "0" ]; then
         bashio::log.info "No blocklists configured"
-        > "${BLOCKLIST_CONF}"
+        : > "${BLOCKLIST_CONF}"
         return
     fi
 
-    local tmpfile
+    local max_bytes max_domains max_aggregate_bytes
+    if jq -e '.allow_large_blocklists == true' /data/config.json >/dev/null 2>&1; then
+        max_bytes=67108864
+        max_domains=3000000
+        max_aggregate_bytes=268435456
+        bashio::log.warning "Expert mode enabled: allowing blocklists up to 64 MiB and 3,000,000 domains"
+    else
+        max_bytes=10485760
+        max_domains=500000
+        max_aggregate_bytes=67108864
+    fi
+
+    local tmpfile parsed_sources
     tmpfile=$(mktemp)
+    parsed_sources=0
 
     for i in $(seq 0 $((count - 1))); do
         local url
         url=$(jq -r ".[$i]" "${BLOCKLISTS_FILE}")
         bashio::log.info "  Downloading blocklist: ${url}"
 
-        if curl -sS --max-time 30 "${url}" 2>/dev/null | awk '
-            BEGIN {
-                skip["localhost"]=1; skip["localhost.localdomain"]=1
-                skip["local"]=1; skip["broadcasthost"]=1
-                skip["ip6-localhost"]=1; skip["ip6-loopback"]=1
-                skip["ip6-localnet"]=1; skip["ip6-mcastprefix"]=1
-                skip["ip6-allnodes"]=1; skip["ip6-allrouters"]=1
-                skip["ip6-allhosts"]=1
-            }
-            {
-                # Strip comments and carriage returns
-                sub(/#.*/, ""); gsub(/\r/, "")
-                if (NF < 2) next
-                ip = $1; domain = tolower($2)
-                if (ip != "0.0.0.0" && ip != "127.0.0.1") next
-                if (domain in skip) next
-                if (domain == "") next
-                printf "local-zone: \"%s.\" always_refuse\n", domain
-            }
-        ' >> "${tmpfile}"; then
-            :
+        local parsed_file
+        parsed_file=$(mktemp)
+
+        if curl -fsS --max-time 30 --max-filesize "${max_bytes}" --proto '=http,https' -- "${url}" \
+            | python3 /web/blocklist_parser.py parse \
+                --max-domains "${max_domains}" --output "${parsed_file}"; then
+            local aggregate_size parsed_size
+            aggregate_size=$(wc -c < "${tmpfile}")
+            parsed_size=$(wc -c < "${parsed_file}")
+            if [ $((aggregate_size + parsed_size)) -le "${max_aggregate_bytes}" ]; then
+                cat "${parsed_file}" >> "${tmpfile}"
+                parsed_sources=$((parsed_sources + 1))
+            else
+                bashio::log.warning "  Combined parsed blocklists exceed the temporary-data limit"
+            fi
         else
-            bashio::log.warning "  Failed to download: ${url}"
+            bashio::log.warning "  Failed to download or parse: ${url}"
         fi
+
+        rm -f "${parsed_file}"
     done
 
-    # Sort and deduplicate
-    sort -u "${tmpfile}" > "${BLOCKLIST_CONF}"
-    rm -f "${tmpfile}"
-
-    # Subtract whitelisted domains
-    if [ -f "${WHITELIST_FILE}" ]; then
-        local wl_count
-        wl_count=$(jq '. | length' "${WHITELIST_FILE}")
-        if [ "${wl_count}" != "0" ]; then
-            local wl_tmpfile
-            wl_tmpfile=$(mktemp)
-            # Build a file of patterns to exclude (domain lines from whitelist)
-            jq -r '.[]' "${WHITELIST_FILE}" | while IFS= read -r wl_domain; do
-                # Match the exact local-zone line for this domain
-                echo "local-zone: \"${wl_domain}.\" always_refuse"
-            done > "${wl_tmpfile}"
-
-            if [ -s "${wl_tmpfile}" ]; then
-                grep -v -F -f "${wl_tmpfile}" "${BLOCKLIST_CONF}" > "${BLOCKLIST_CONF}.tmp" || true
-                mv "${BLOCKLIST_CONF}.tmp" "${BLOCKLIST_CONF}"
-                bashio::log.info "  Whitelist applied: removed $(wc -l < "${wl_tmpfile}") domain pattern(s)"
-            fi
-            rm -f "${wl_tmpfile}"
+    if [ "${parsed_sources}" = "0" ]; then
+        rm -f "${tmpfile}"
+        if [ ! -f "${BLOCKLIST_CONF}" ]; then
+            : > "${BLOCKLIST_CONF}"
         fi
+        bashio::log.warning "No blocklists could be applied; keeping existing rules"
+        return
     fi
 
-    local blocked
-    blocked=$(wc -l < "${BLOCKLIST_CONF}")
+    local blocked compiled_file
+    compiled_file=$(mktemp "${BLOCKLIST_CONF}.XXXXXX")
+    if blocked=$(python3 /web/blocklist_parser.py compile \
+        --max-domains "${max_domains}" \
+        --output "${compiled_file}" \
+        --whitelist "${WHITELIST_FILE}" \
+        "${tmpfile}"); then
+        mv "${compiled_file}" "${BLOCKLIST_CONF}"
+    else
+        rm -f "${compiled_file}" "${tmpfile}"
+        if [ ! -f "${BLOCKLIST_CONF}" ]; then
+            : > "${BLOCKLIST_CONF}"
+        fi
+        bashio::log.warning "Blocklist compilation failed; keeping existing rules"
+        return
+    fi
+    rm -f "${tmpfile}"
+
     bashio::log.info "Blocklists applied: ${blocked} domains blocked"
 }
 
@@ -113,8 +121,6 @@ init_local_records() {
     # Write local_records.conf from JSON
     local rec_count
     rec_count=$(jq '. | length' "${LOCAL_RECORDS_FILE}")
-    > "${LOCAL_RECORDS_CONF}"
-
     if [ "${rec_count}" != "0" ]; then
         bashio::log.info "Writing ${rec_count} local DNS record(s)..."
         for i in $(seq 0 $((rec_count - 1))); do
@@ -122,10 +128,10 @@ init_local_records() {
             hostname=$(jq -r ".[$i].hostname" "${LOCAL_RECORDS_FILE}")
             ip=$(jq -r ".[$i].ip" "${LOCAL_RECORDS_FILE}")
             bashio::log.info "  ${hostname} -> ${ip}"
-            echo "local-zone: \"${hostname}.\" redirect" >> "${LOCAL_RECORDS_CONF}"
-            echo "local-data: \"${hostname}. A ${ip}\"" >> "${LOCAL_RECORDS_CONF}"
         done
     fi
+
+    python3 /web/config_gen.py --generate-local-records
 }
 
 # Update root hints (fallback to bundled copy on failure)
@@ -175,23 +181,23 @@ else
 fi
 
 if [ "${USE_CUSTOM}" = "false" ]; then
-    # Generated config mode
-    bashio::log.info "Generating Unbound configuration..."
-    python3 /web/config_gen.py --generate
-
-    # Initialize and apply blocklists, local records, and stub zones
+    # Generated config mode: prepare include targets before --generate so the
+    # built-in validate-with-overlay-fallback step in config_gen.py sees them.
     init_blocklists
     apply_blocklists
     init_local_records
     [ -f /data/stub_zones.json ] || echo '[]' > /data/stub_zones.json
 
-    # Validate generated configuration
-    bashio::log.info "Validating Unbound configuration..."
-    if ! unbound-checkconf /etc/unbound/unbound.conf; then
+    bashio::log.info "Generating and validating Unbound configuration..."
+    if ! python3 /web/config_gen.py --generate; then
         bashio::log.error "Invalid Unbound configuration!"
         bashio::log.error "Generated config:"
         cat /etc/unbound/unbound.conf
         exit 1
+    fi
+
+    if [ -f /data/overlay_warning.txt ]; then
+        bashio::log.warning "Overlay disabled — see web UI banner for details."
     fi
 fi
 
